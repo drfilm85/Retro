@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Retro Player</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;background:#0e1020;color:#f4f5ff;font:17px/1.4 -apple-system,system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:calc(20px + env(safe-area-inset-top)) 18px calc(110px + env(safe-area-inset-bottom))}
+h1{margin:0 0 10px;font-size:32px;letter-spacing:-.5px}
+h2{font-size:15px;color:#aab0d6;margin:24px 0 10px}
+#pad{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:99px;background:#2a2410;color:#ffd479;font-size:14px}
+#pad.on{background:#0f2e22;color:#6ee7a8}
+#pad::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.card{background:#191c33;border:1px solid #2c3054;border-radius:18px;padding:14px}
+.tile{display:block;text-align:center;border:2px dashed #5b62a8;border-radius:14px;padding:22px 12px;font-weight:600;overflow-wrap:anywhere}
+.tile small{display:block;font-weight:400;color:#aab0d6}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+#file:focus+.tile,button:focus-visible,input:focus-visible{outline:3px solid #8ab4ff;outline-offset:2px}
+.or{text-align:center;color:#aab0d6;font-size:14px;margin:10px 0}
+#link{width:100%;min-height:48px;border-radius:12px;border:1px solid #5b62a8;background:#0e1020;color:#fff;font:inherit;padding:0 12px}
+button{font:inherit;color:#fff;border:1px solid #2c3054;background:#191c33;border-radius:12px;min-height:48px;padding:0 12px}
+#chips{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#chips button[aria-pressed=true]{background:#3b46c4;border-color:#aab4ff;font-weight:600}
+#recent button{display:block;width:100%;text-align:left;margin-bottom:8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.row{display:flex;justify-content:space-between;align-items:center;min-height:44px}
+#swap{width:24px;height:24px}
+.bar{position:fixed;left:0;right:0;bottom:0;background:#0e1020ee;padding:12px 18px calc(12px + env(safe-area-inset-bottom))}
+#play{display:block;width:100%;max-width:444px;margin:auto;min-height:56px;background:#2f6bff;border:0;font-size:19px;font-weight:700}
+#msg{color:#ffd479;text-align:center;font-size:15px}
+#stage{display:none;position:fixed;inset:0;background:#000}
+#game{width:100%;height:100%}
+#quit{position:fixed;top:env(safe-area-inset-top);left:8px;z-index:99999;min-height:44px;background:#333a}
+.field{width:100%;min-height:48px;border-radius:12px;border:1px solid #5b62a8;background:#0e1020;color:#fff;font:inherit;padding:0 12px;margin-bottom:8px}
+#results button{display:block;width:100%;text-align:left;margin-bottom:8px;padding:8px 12px}
+summary{min-height:44px;line-height:44px;color:#aab0d6}
+</style>
+</head>
+<body>
+<main id="menu">
+  <h1>Retro Player</h1>
+  <div id="pad" role="status">Press a button on your controller</div>
+  <h2>Search free homebrew games</h2>
+  <div class="card">
+    <input id="q" class="field" type="search" aria-label="Search games" placeholder="Game title" enterkeyhint="search">
+    <div id="results" aria-live="polite"></div>
+    <details><summary>Use my own game list</summary>
+      <input id="catalog" class="field" type="url" aria-label="Link to my game list" placeholder="https://…/games.json" autocapitalize="off">
+    </details>
+  </div>
+  <h2>1. Or add a game</h2>
+  <div class="card">
+    <input id="file" type="file">
+    <label class="tile" for="file"><span id="fname">Choose a game file</span><small>From the Files app</small></label>
+    <div class="or">or</div>
+    <input id="link" type="url" aria-label="Direct link to game file" autocapitalize="off" autocorrect="off" placeholder="Paste a direct link">
+  </div>
+  <h2>2. System</h2>
+  <div id="chips" role="group" aria-label="System"></div>
+  <div id="recentbox" hidden><h2>Recent links</h2><div id="recent"></div></div>
+  <h2>Controller</h2>
+  <label class="card row">Swap A and B <input id="swap" type="checkbox"></label>
+  <div class="bar"><div id="msg" role="alert"></div><button id="play">▶ Play</button></div>
+</main>
+<div id="stage"><div id="game"></div><button id="quit">Quit</button></div>
+<script>
+const $ = id => document.getElementById(id);
+const readPads = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : () => [];
+// Hide the pad from the emulator so each press is counted once.
+Object.defineProperty(navigator, 'getGamepads', { value: () => [], configurable: true });
+
+const held = new Set();
+function poll() {
+  const p = [...readPads()].find(Boolean);
+  $('pad').textContent = p ? 'Controller ready' : 'Press a button on your controller';
+  $('pad').classList.toggle('on', !!p);
+  const b = i => !!(p && p.buttons[i] && p.buttons[i].pressed);
+  const ax = i => (p && p.axes[i]) || 0;
+  const swap = $('swap').checked;
+  const state = [[swap?8:0,b(0)],[swap?0:8,b(1)],[1,b(2)],[9,b(3)],[10,b(4)],[11,b(5)],[12,b(6)],[13,b(7)],
+    [2,b(8)],[3,b(9)],[4,b(12)||ax(1)<-0.5],[5,b(13)||ax(1)>0.5],[6,b(14)||ax(0)<-0.5],[7,b(15)||ax(0)>0.5]];
+  const gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+  if (gm) for (const [id, down] of state) {
+    if (down !== held.has(id)) {
+      down ? held.add(id) : held.delete(id);
+      gm.simulateInput(0, id, down ? 1 : 0);
+    }
+  }
+  requestAnimationFrame(poll);
+}
+poll();
+
+let system = 'auto';
+[['auto','Auto'],['nes','NES'],['snes','Super Nintendo'],['gb','Game Boy'],['gba','GB Advance'],['segaMD','Genesis'],['arcade','Arcade'],['mame2003','Arcade (MAME)']]
+  .forEach(([value, label]) => {
+    const c = document.createElement('button');
+    c.textContent = label;
+    c.setAttribute('aria-pressed', value === system);
+    c.onclick = () => {
+      system = value;
+      [...$('chips').children].forEach(x => x.setAttribute('aria-pressed', x === c));
+    };
+    $('chips').appendChild(c);
+  });
+function recents() { try { return JSON.parse(localStorage.getItem('recent')) || []; } catch { return []; } }
+function remember(link) {
+  try { localStorage.setItem('recent', JSON.stringify([link, ...recents().filter(x => x !== link)].slice(0, 5))); } catch {}
+}
+for (const link of recents()) {
+  const r = document.createElement('button');
+  r.textContent = link.split('/').pop() || link;
+  r.onclick = () => { $('link').value = link; $('file').value = ''; $('fname').textContent = 'Choose a game file'; };
+  $('recent').appendChild(r);
+  $('recentbox').hidden = false;
+}
+$('file').onchange = () => { $('fname').textContent = $('file').files[0]?.name || 'Choose a game file'; $('link').value = ''; };
+$('link').oninput = () => { $('file').value = ''; $('fname').textContent = 'Choose a game file'; };
+
+const HUB = 'https://hh3.gbdev.io/api';
+try { $('catalog').value = localStorage.getItem('catalog') || ''; } catch {}
+$('catalog').onchange = () => { try { localStorage.setItem('catalog', $('catalog').value.trim()); } catch {} };
+
+// Returns [{title, url}] from the user's own list, or from Homebrew Hub.
+async function findGames(q) {
+  const own = $('catalog').value.trim();
+  const res = await fetch(own || HUB + '/search?title=' + encodeURIComponent(q));
+  if (!res.ok) throw new Error();
+  const data = await res.json();
+  if (own) return data.filter(g => g.title.toLowerCase().includes(q.toLowerCase()))
+    .map(g => ({ title: g.title, url: new URL(g.url, res.url).href }));
+  return (data.results || data.entries || []).flatMap(g => {
+    const roms = (g.files || []).filter(f => /\.(gbc?|gba|nes)$/i.test(f.filename));
+    const rom = roms.find(f => f.default) || roms.find(f => f.playable) || roms[0];
+    return rom ? [{ title: g.title, url: HUB + '/entry/' + encodeURIComponent(g.slug) + '/' + encodeURIComponent(rom.filename) }] : [];
+  });
+}
+
+let timer, latest = 0;
+$('q').oninput = () => {
+  clearTimeout(timer);
+  const q = $('q').value.trim(), mine = ++latest, box = $('results');
+  box.textContent = '';
+  if (q.length < 2) return;
+  timer = setTimeout(async () => {
+    box.textContent = 'Searching…';
+    try {
+      const games = await findGames(q);
+      if (mine !== latest) return;
+      box.textContent = games.length ? '' : 'No games found.';
+      for (const g of games.slice(0, 20)) {
+        const b = document.createElement('button');
+        b.textContent = '▶ ' + g.title;
+        b.onclick = () => {
+          $('file').value = '';
+          $('link').value = g.url;
+          $('chips').firstChild.click();
+          play();
+        };
+        box.appendChild(b);
+      }
+    } catch { if (mine === latest) box.textContent = 'Search failed. Check your connection or list link.'; }
+  }, 400);
+};
+
+const byExt = {nes:'nes',sfc:'snes',smc:'snes',gb:'gb',gbc:'gb',gba:'gba',md:'segaMD',gen:'segaMD',zip:'arcade'};
+async function play() {
+  const msg = $('msg');
+  try {
+    let file = $('file').files[0];
+    let name = file && file.name;
+    let url;
+    if (!file) {
+      url = new URL($('link').value.trim());
+      name = decodeURIComponent(url.pathname.split('/').pop()) || 'game';
+    }
+    const picked = system;
+    const core = picked === 'auto' ? byExt[name.split('.').pop().toLowerCase()] : picked;
+    if (!core) throw new Error('Tap your system above.');
+    if (!file) {
+      msg.textContent = 'Loading game…';
+      let res;
+      try { res = await fetch(url, { cache: 'no-store' }); }
+      catch { throw new Error('That site blocks loading from other pages. Download the file, then use "pick a file".'); }
+      if (!res.ok) throw new Error('The site answered with error ' + res.status);
+      if ((res.headers.get('content-type') || '').includes('text/html'))
+        throw new Error('That link is a web page, not a game file.');
+      file = new File([await res.blob()], name);
+      remember(url.href);
+    }
+    msg.textContent = '';
+    $('menu').style.display = 'none';
+    $('stage').style.display = 'block';
+    window.EJS_player = '#game';
+    window.EJS_core = core;
+    window.EJS_gameName = name.replace(/\.[^.]*$/, '');
+    window.EJS_gameUrl = file;
+    window.EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
+    window.EJS_startOnLoaded = true;
+    const s = document.createElement('script');
+    s.src = window.EJS_pathtodata + 'loader.js';
+    s.onerror = () => { $('game').textContent = 'Could not load the emulator. Check your internet.'; };
+    document.body.appendChild(s);
+  } catch (e) {
+    msg.textContent = e.message.includes('URL') ? 'Paste a full link or pick a file.' : e.message;
+  }
+}
+$('play').onclick = play;
+$('quit').onclick = () => location.reload();
+</script>
+</body>
+</html>
